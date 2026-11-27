@@ -38,7 +38,18 @@ X-User-Id: <선택, 앱 온보딩 때 생성된 임의 UUID. 일일 제한 집�
 `hint`가 함께 오면 "힌트는 참고용일 뿐, 최종 응답 언어는 language를 따른다"는 지시도 추가된다.
 기존에 저장된 로그의 foodName은 인식 당시 언어로 고정되며, 이후 언어를 바꿔도 소급 변경되지 않는다.
 
-실패 응답: `{"error": "..."}` + 400(잘못된 요청)/401(인증 실패)/502(Gemini 호출 실패 또는 응답 파싱 실패)
+실패 응답: `{"error": "..."}` + 상태 코드
+- 400 잘못된 요청(이미지 형식·크기 등) / 401 인증 실패
+- 403 `code=daily_limit_exceeded` 하루 한도 초과(`scope`: `device`·`ip`·`global`, 형식은 기존 앱과 동일)
+- 413 요청 본문이 너무 큼(본문을 읽기 전에 거절)
+- 429 잠시 후 재시도(IP 분당 제한 `code=rate_limited` + `Retry-After`, 또는 Gemini 쿼터 소진)
+- 502 Gemini 호출·응답 파싱 실패 / 503 서버 설정 오류(PROXY_API_KEY 없음)·카운터 저장소 장애 / 504 Gemini 타임아웃
+
+오류 문구는 일반 메시지만 돌려주고, 상세 원인은 서버 로그에만 남긴다(사진·힌트·응답 원문은 로그에도 남기지 않음).
+
+이미지는 긴 변이 `IMAGE_MAX_DIMENSION`(기본 768px, 앱 업로드 규격) 이하면 그대로, 넘으면
+(구버전 앱의 1024px·원본 업로드) 서버에서 줄여서 Gemini로 보낸다. 0.1.4 이전 앱이 보내는
+HEIC 원본은 바이트 상한만 적용해 그대로 넘긴다.
 
 ### `GET /health`
 
@@ -53,6 +64,13 @@ pip install -r requirements.txt
 cp .env.example .env   # 값 채우기
 export $(cat .env | xargs)   # 또는 .env 로더 사용
 python app.py
+```
+
+테스트(Gemini는 가짜 모델로 대체 — 네트워크·비용 없음):
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests
 ```
 
 ## Gemini API 키 준비
@@ -76,6 +94,12 @@ python app.py
    - 한도는 기기(`X-User-Id`, 없으면 IP)별·KST 자정 기준. 초과 시
      `403 {"code": "daily_limit_exceeded", "error": "...", "usage": {...}}`.
    - 같은 사진(바이트 해시)·같은 음식명+양 요청은 메모리 캐시로 바로 응답하며 횟수에서 빠진다.
+   - 남용 방지(전체 목록·기본값은 `app.py` 상단 docstring과 `.env.example`):
+     IP당 분당 `IP_RATE_LIMIT_PER_MINUTE`(10), IP당 하루 `IP_DAILY_LIMIT_PHOTO/TEXT`(30/150, 메모리),
+     서버 전체 하루 `GLOBAL_DAILY_LIMIT_PHOTO/TEXT`(1000/5000, DB). 카운터 저장소 오류 시 503으로 거절.
+   - `PROXY_API_KEY`는 필수 — 없으면 인증 없이 열리지 않고 503으로 거절한다.
+   - `TRUSTED_PROXY_COUNT`(기본 1): 배포 후 로그의 `forwarded_for_entries=N`이 1인지 확인.
+     값이 프록시 구성과 다르면 모든 사용자가 같은 IP로 묶이거나 IP 위조가 가능해진다.
    - 모든 인식 응답과 `GET /usage`는
      `"usage": {"photo": {"used", "limit", "remaining"}, "text": {...}}`를 포함한다.
 4. 배포 완료 후 발급된 URL을 Flutter 쪽 `GeminiFoodRecognitionService`의
