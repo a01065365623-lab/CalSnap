@@ -5,7 +5,7 @@ import '../services/app_lock_service.dart';
 import '../services/meal_log_service.dart';
 import '../services/user_profile_service.dart';
 import '../theme/app_colors.dart';
-import 'home_screen.dart';
+import 'greeting_screen.dart';
 import 'onboarding_screen.dart';
 
 /// 시크릿 모드가 켜져 있을 때 콜드 스타트마다 가장 먼저 보여주는 잠금 화면(앱의
@@ -35,7 +35,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
     if (!mounted) return;
     if (correct) {
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const HomeScreen()),
+        MaterialPageRoute(builder: (_) => const GreetingScreen()),
       );
       return;
     }

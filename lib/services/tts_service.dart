@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_tts/flutter_tts.dart';
 
@@ -68,6 +69,65 @@ const Map<String, String> _langKeyToTtsLocale = {
   'vi': 'vi-VN',
   'ar': 'ar-SA',
 };
+
+/// 음성 안내 톤 기본값. 엔진 기본(1.0)보다 살짝 낮춰 차분하게 들리게 한다.
+const double _defaultPitch = 0.95;
+const double _defaultVolume = 0.9;
+
+enum TtsVoiceGender { female, male, unknown }
+
+/// Google 음성 서비스(com.google.android.tts)의 음성 이름은 "ko-kr-x-ism-local"처럼
+/// "-x-<코드>-" 형태로 음성을 구분한다. 그중 성별이 알려진 코드만 적어둔다.
+/// 목록에 없는 언어·코드는 unknown으로 두고, 자동 선택에서는 엔진 기본 음성을 쓴다.
+const Map<String, Set<String>> _googleFemaleCodes = {
+  'ko': {'ism', 'kob'},
+  'en': {'sfg', 'iob', 'iog', 'tpc', 'tpf'},
+  'ja': {'htm', 'jab'},
+};
+const Map<String, Set<String>> _googleMaleCodes = {
+  'ko': {'koc', 'kod'},
+  'en': {'iol', 'iom', 'tpd'},
+  'ja': {'jac', 'jad'},
+};
+
+/// 기기 TTS 엔진이 제공하는 음성 하나.
+class TtsVoice {
+  const TtsVoice({
+    required this.name,
+    required this.locale,
+    required this.gender,
+    required this.networkRequired,
+  });
+
+  final String name;
+  final String locale;
+  final TtsVoiceGender gender;
+  final bool networkRequired;
+
+  /// flutter_tts setVoice / SharedPreferences 저장 형식.
+  Map<String, String> toMap() => {'name': name, 'locale': locale};
+
+  bool matches(Map<String, String> voice) => voice['name'] == name && voice['locale'] == locale;
+}
+
+TtsVoiceGender _guessGender(String langKey, Map<String, String> raw) {
+  // iOS는 gender 필드를 직접 준다.
+  final explicit = raw['gender']?.toLowerCase();
+  if (explicit == 'female') return TtsVoiceGender.female;
+  if (explicit == 'male') return TtsVoiceGender.male;
+
+  final name = (raw['name'] ?? '').toLowerCase();
+  // "male"이 "female"에도 들어 있으므로 female을 먼저 본다.
+  if (name.contains('female')) return TtsVoiceGender.female;
+  if (name.contains('male')) return TtsVoiceGender.male;
+
+  final code = RegExp(r'-x-([a-z]+)').firstMatch(name)?.group(1);
+  if (code != null) {
+    if (_googleFemaleCodes[langKey]?.contains(code) ?? false) return TtsVoiceGender.female;
+    if (_googleMaleCodes[langKey]?.contains(code) ?? false) return TtsVoiceGender.male;
+  }
+  return TtsVoiceGender.unknown;
+}
 
 /// 상황별 격려 멘트를 실시간 TTS로 읽어주는 서비스.
 ///
@@ -136,7 +196,7 @@ class TtsService {
 
   /// 기기 locale의 언어 코드를 calsnap_phrases.json의 언어 컬럼 키로 변환한다.
   /// 지원하지 않는 언어는 en으로 폴백한다(wedi_app의 _ttsLangToKey와 동일한 방식).
-  String _resolveLangKey() {
+  String currentLangKey() {
     final code = PlatformDispatcher.instance.locale.languageCode.toLowerCase();
     return _supportedLangKeys.contains(code) ? code : 'en';
   }
@@ -178,16 +238,135 @@ class TtsService {
     if (pool == null || pool.isEmpty) return;
     final picked = pool[_random.nextInt(pool.length)];
 
-    final langKey = _resolveLangKey();
+    final langKey = currentLangKey();
     final text = picked[langKey] ?? picked['en'] ?? picked.values.first;
+    await _speakText(text, langKey);
+  }
 
+  /// 화면에 보이는 문구(예: 시작 인사)를 그대로 읽는다. 음성 안내가 꺼져 있으면 읽지 않는다.
+  /// awaitSpeakCompletion이 켜져 있어 다 읽은 뒤(또는 [stop]으로 끊긴 뒤) 반환된다.
+  Future<void> speakText(String text) async {
+    if (!await UserProfileService.instance.getTtsEnabled()) return;
+    await _speakText(text, currentLangKey());
+  }
+
+  /// 재생 중인 음성을 즉시 멈춘다(전면 광고가 뜨기 직전 등).
+  Future<void> stop() async {
+    _generation++;
+    try {
+      await _tts.stop();
+    } catch (_) {}
+  }
+
+  /// 설정 화면의 미리듣기. 음성 안내가 꺼져 있어도 사용자가 직접 누른 것이므로 읽는다.
+  /// [voice]를 주면 그 음성으로, null이면 저장된 설정(없으면 자동 선택)으로 읽는다.
+  Future<void> preview(String text, {TtsVoice? voice}) =>
+      _speakText(text, currentLangKey(), voiceOverride: voice);
+
+  /// [stop]이 불릴 때마다 증가한다. 언어·음성 설정을 기다리는 사이에 stop()이 불렸으면
+  /// (예: 인사 도중 탭 → 전면 광고) 그 뒤에 뒤늦게 소리가 나지 않도록 speak를 건너뛴다.
+  int _generation = 0;
+
+  Future<void> _speakText(String text, String langKey, {TtsVoice? voiceOverride}) async {
+    final generation = _generation;
     try {
       await _tts.stop();
       await _ensureAwaitCompletionConfigured();
       await _setTtsLanguageWithFallback(langKey);
+      await _applyVoice(langKey, voiceOverride);
+      final rate = await UserProfileService.instance.getTtsSpeechRate();
+      await _tts.setSpeechRate(rate.value);
+      await _tts.setPitch(_defaultPitch);
+      await _tts.setVolume(_defaultVolume);
+      if (generation != _generation) return;
       await _tts.speak(text);
     } catch (_) {
       // 기기에 해당 언어 음성이 없는 등 TTS 엔진 오류는 무시.
+    }
+  }
+
+  /// 언어별 음성 목록 캐시(앱 실행 중 한 번만 조회하고 로그도 한 번만 찍는다).
+  final Map<String, List<TtsVoice>> _voiceCache = {};
+
+  /// 현재 언어([langKey], 기본은 기기 언어)로 쓸 수 있는 음성 목록.
+  /// 기기에 내장된(local) 음성을 먼저, 그 안에서는 이름순으로 정렬한다.
+  /// 조회에 실패하면 빈 목록을 돌려준다(그 경우 엔진 기본 음성으로 읽는다).
+  Future<List<TtsVoice>> availableVoices([String? langKey]) async {
+    final lang = langKey ?? currentLangKey();
+    final cached = _voiceCache[lang];
+    if (cached != null) return cached;
+
+    final voices = <TtsVoice>[];
+    try {
+      final raw = await _tts.getVoices;
+      if (raw is List) {
+        for (final e in raw) {
+          if (e is! Map) continue;
+          final m = e.map((k, v) => MapEntry(k.toString(), v.toString()));
+          final name = m['name'];
+          final locale = m['locale'];
+          if (name == null || locale == null) continue;
+          if (locale.split(RegExp('[-_]')).first.toLowerCase() != lang) continue;
+          voices.add(TtsVoice(
+            name: name,
+            locale: locale,
+            gender: _guessGender(lang, m),
+            networkRequired: m['network_required'] == '1',
+          ));
+        }
+      }
+    } catch (e) {
+      debugPrint('[TTS] getVoices 실패: $e');
+    }
+    voices.sort((a, b) {
+      if (a.networkRequired != b.networkRequired) return a.networkRequired ? 1 : -1;
+      return a.name.compareTo(b.name);
+    });
+
+    debugPrint('[TTS] "$lang" 사용 가능한 음성 ${voices.length}개');
+    for (final v in voices) {
+      debugPrint('[TTS]   name=${v.name} locale=${v.locale} '
+          'gender=${v.gender.name} network=${v.networkRequired}');
+    }
+    _voiceCache[lang] = voices;
+    return voices;
+  }
+
+  /// 자동 선택: 기기 내장 여성 음성 → 온라인 여성 음성 순. 없으면 null(엔진 기본 음성).
+  TtsVoice? _pickDefaultVoice(List<TtsVoice> voices) {
+    for (final v in voices) {
+      if (v.gender == TtsVoiceGender.female) return v; // 이미 local 우선 정렬됨
+    }
+    return null;
+  }
+
+  /// 저장된 음성 → 자동(여성) 음성 순으로 적용한다. 무엇도 못 찾거나 setVoice가
+  /// 실패하면 setLanguage로 잡힌 엔진 기본 음성을 그대로 쓴다.
+  Future<void> _applyVoice(String langKey, TtsVoice? override) async {
+    try {
+      final voices = await availableVoices(langKey);
+      TtsVoice? target = override;
+      if (target == null) {
+        final saved = await UserProfileService.instance.getTtsVoice();
+        if (saved != null) {
+          for (final v in voices) {
+            if (v.matches(saved)) {
+              target = v;
+              break;
+            }
+          }
+        }
+      }
+      target ??= _pickDefaultVoice(voices);
+      if (target == null) return;
+
+      final ok = await _tts.setVoice(target.toMap());
+      if (ok != 1) {
+        debugPrint('[TTS] setVoice 실패(${target.name}) — 기본 음성 사용');
+        await _setTtsLanguageWithFallback(langKey);
+      }
+    } catch (e) {
+      debugPrint('[TTS] 음성 적용 오류: $e — 기본 음성 사용');
     }
   }
 

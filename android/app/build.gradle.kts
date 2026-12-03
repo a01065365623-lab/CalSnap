@@ -58,6 +58,9 @@ android {
 
     buildTypes {
         debug {
+            // 스토어(Play 앱 서명) 버전과 서명이 달라 덮어 설치가 안 되므로, 패키지명을
+            // 분리해 별도 앱("CalSnap Debug", src/debug/AndroidManifest.xml)으로 설치한다.
+            applicationIdSuffix = ".debug"
             manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
         }
         release {

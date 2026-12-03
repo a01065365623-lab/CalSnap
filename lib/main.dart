@@ -5,7 +5,7 @@ import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 
 import 'db/database_helper.dart';
 import 'screens/app_lock_screen.dart';
-import 'screens/home_screen.dart';
+import 'screens/greeting_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'services/ad_service.dart';
 import 'services/app_lock_service.dart';
@@ -17,6 +17,8 @@ Future<void> main() async {
   // 첫 프레임을 늦추지 않도록 초기화는 백그라운드에서 진행한다. 실패해도
   // AdService 내부에서 조용히 무시하므로 앱 실행에 영향 없음.
   unawaited(AdService.instance.initialize());
+  // 전면 광고 빈도 제한(2번째 콜드 스타트부터)을 위해 실행 횟수를 센다.
+  await AdService.instance.recordColdStart();
   final onboardingComplete = await UserProfileService.instance.isOnboardingComplete();
   // 온보딩 전이면 잠글 데이터 자체가 없으므로 시크릿 모드 여부와 무관하게 온보딩으로 보낸다.
   final locked = onboardingComplete && await AppLockService.instance.isEnabled();
@@ -100,7 +102,7 @@ class CalSnapApp extends StatelessWidget {
             ? const OnboardingScreen()
             : locked
                 ? const AppLockScreen()
-                : const HomeScreen(),
+                : const GreetingScreen(),
       ),
     );
   }

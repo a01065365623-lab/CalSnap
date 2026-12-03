@@ -8,6 +8,7 @@ import '../db/database_helper.dart';
 import '../dev/seed_data.dart';
 import '../services/app_lock_service.dart';
 import '../services/meal_log_service.dart';
+import '../services/tts_service.dart';
 import '../services/user_profile_service.dart';
 import '../theme/app_colors.dart';
 import '../utils/bmr_calculator.dart';
@@ -17,6 +18,13 @@ import 'onboarding_screen.dart';
 import 'profile_edit_screen.dart';
 
 const _privacyPolicyUrl = 'https://a01065365623-lab.github.io/CalSnap/privacy-policy.html';
+
+/// 음성 선택 다이얼로그 결과. voice가 null이면 "자동"을 고른 것이고,
+/// 다이얼로그 자체가 null을 돌려주면 취소한 것이다.
+class _VoiceChoice {
+  const _VoiceChoice(this.voice);
+  final TtsVoice? voice;
+}
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -45,6 +53,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   UnitSystem _unitSystem = UnitSystem.metric;
   UserProfile? _profile;
   bool _ttsEnabled = true;
+  TtsSpeechRate _speechRate = TtsSpeechRate.normal;
+  Map<String, String>? _savedVoice;
   bool _affiliateEnabled = true;
   bool _secretModeEnabled = false;
 
@@ -60,6 +70,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final unitSystem = await UserProfileService.instance.getUnitSystem();
     final profile = await UserProfileService.instance.getProfile();
     final ttsEnabled = await UserProfileService.instance.getTtsEnabled();
+    final speechRate = await UserProfileService.instance.getTtsSpeechRate();
+    final savedVoice = await UserProfileService.instance.getTtsVoice();
     final affiliateEnabled = await UserProfileService.instance.getAffiliateEnabled();
     final secretModeEnabled = await AppLockService.instance.isEnabled();
     if (mounted) {
@@ -69,6 +81,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _unitSystem = unitSystem;
         _profile = profile;
         _ttsEnabled = ttsEnabled;
+        _speechRate = speechRate;
+        _savedVoice = savedVoice;
         _affiliateEnabled = affiliateEnabled;
         _secretModeEnabled = secretModeEnabled;
       });
@@ -78,6 +92,129 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _setTtsEnabled(bool enabled) async {
     await UserProfileService.instance.setTtsEnabled(enabled);
     if (mounted) setState(() => _ttsEnabled = enabled);
+  }
+
+  String _speechRateLabel(AppLocalizations l10n, TtsSpeechRate rate) {
+    switch (rate) {
+      case TtsSpeechRate.slow:
+        return l10n.speechRateSlow;
+      case TtsSpeechRate.normal:
+        return l10n.speechRateNormal;
+      case TtsSpeechRate.fast:
+        return l10n.speechRateFast;
+    }
+  }
+
+  /// 읽기 속도를 고르면 저장한 뒤, 바뀐 속도를 바로 들어볼 수 있게 멘트 하나를 읽어준다.
+  Future<void> _pickSpeechRate() async {
+    final l10n = AppLocalizations.of(context)!;
+    final selected = await showDialog<TtsSpeechRate>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(l10n.settingsSpeechRateTile),
+        children: [
+          for (final rate in TtsSpeechRate.values)
+            RadioListTile<TtsSpeechRate>(
+              title: Text(_speechRateLabel(l10n, rate)),
+              value: rate,
+              groupValue: _speechRate,
+              onChanged: (value) => Navigator.pop(context, value),
+            ),
+        ],
+      ),
+    );
+    if (selected == null) return;
+    await UserProfileService.instance.setTtsSpeechRate(selected);
+    if (mounted) setState(() => _speechRate = selected);
+    TtsService.instance.speak(TtsCategory.appOpen);
+  }
+
+  String _voiceLabel(AppLocalizations l10n) =>
+      _savedVoice?['name'] ?? l10n.voiceAutoLabel;
+
+  String _voiceSubtitle(AppLocalizations l10n, TtsVoice v) {
+    final parts = <String>[
+      if (v.gender == TtsVoiceGender.female) l10n.voiceGenderFemale,
+      if (v.gender == TtsVoiceGender.male) l10n.voiceGenderMale,
+      if (v.networkRequired) l10n.voiceNetworkRequired,
+    ];
+    return parts.isEmpty ? v.locale : '${v.locale} · ${parts.join(' · ')}';
+  }
+
+  /// 현재 언어로 쓸 수 있는 음성 중에서 고른다. 각 항목의 ▶ 버튼으로 샘플 문장을
+  /// 미리 들어볼 수 있고, 저장을 눌러야 SharedPreferences에 반영된다.
+  Future<void> _pickVoice() async {
+    final l10n = AppLocalizations.of(context)!;
+    final voices = await TtsService.instance.availableVoices();
+    if (!mounted) return;
+
+    TtsVoice? selected;
+    final saved = _savedVoice;
+    if (saved != null) {
+      for (final v in voices) {
+        if (v.matches(saved)) selected = v;
+      }
+    }
+
+    final result = await showDialog<_VoiceChoice>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Widget previewButton(TtsVoice? v) => IconButton(
+                icon: const Icon(Icons.play_circle_outline),
+                tooltip: l10n.ttsPreviewButton,
+                onPressed: () => TtsService.instance.preview(l10n.ttsPreviewSample, voice: v),
+              );
+          return AlertDialog(
+            title: Text(l10n.settingsVoiceSelectTile),
+            contentPadding: const EdgeInsets.only(top: 12),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  RadioListTile<TtsVoice?>(
+                    title: Text(l10n.voiceAutoLabel),
+                    subtitle: voices.isEmpty ? Text(l10n.voiceListEmpty) : null,
+                    value: null,
+                    groupValue: selected,
+                    onChanged: (_) => setDialogState(() => selected = null),
+                    secondary: previewButton(null),
+                  ),
+                  for (final v in voices)
+                    RadioListTile<TtsVoice?>(
+                      title: Text(v.name),
+                      subtitle: Text(_voiceSubtitle(l10n, v)),
+                      value: v,
+                      groupValue: selected,
+                      onChanged: (value) => setDialogState(() => selected = value),
+                      secondary: previewButton(v),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => TtsService.instance.preview(l10n.ttsPreviewSample, voice: selected),
+                child: Text(l10n.ttsPreviewButton),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(l10n.cancelButton),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, _VoiceChoice(selected)),
+                child: Text(l10n.saveButton),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (result == null) return;
+    final map = result.voice?.toMap();
+    await UserProfileService.instance.setTtsVoice(map);
+    if (mounted) setState(() => _savedVoice = map);
   }
 
   Future<void> _setAffiliateEnabled(bool enabled) async {
@@ -460,6 +597,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
             subtitle: Text(l10n.settingsVoiceGuideSubtitle),
             value: _ttsEnabled,
             onChanged: _setTtsEnabled,
+          ),
+          ListTile(
+            enabled: _ttsEnabled,
+            leading: const Icon(Icons.speed, color: AppColors.statsGray),
+            title: Text(l10n.settingsSpeechRateTile),
+            subtitle: Text(_speechRateLabel(l10n, _speechRate)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _pickSpeechRate,
+          ),
+          ListTile(
+            enabled: _ttsEnabled,
+            leading: const Icon(Icons.graphic_eq, color: AppColors.statsGray),
+            title: Text(l10n.settingsVoiceSelectTile),
+            subtitle: Text(_voiceLabel(l10n)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _pickVoice,
           ),
           SwitchListTile(
             secondary: const Icon(Icons.lock_outline, color: AppColors.statsGray),

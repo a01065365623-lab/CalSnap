@@ -19,6 +19,22 @@ class UserProfile {
   });
 }
 
+/// 설정 화면의 음성 안내 읽기 속도 3단계.
+///
+/// [value]는 flutter_tts의 setSpeechRate에 넘기는 값이다. 0.5가 엔진의 기본 속도이며,
+/// Android 플러그인은 이 값에 2를 곱해 TextToSpeech.setSpeechRate로 넘기므로
+/// 0.33/0.4/0.5는 각각 약 0.66배/0.8배/1.0배가 된다. iOS(AVSpeechUtterance)도
+/// 0.5가 기본 속도라 같은 값으로 비슷한 체감 속도가 난다.
+/// 기본(보통)은 차분하게 들리도록 엔진 기본보다 느린 0.4로 둔다.
+enum TtsSpeechRate {
+  slow(0.33),
+  normal(0.4),
+  fast(0.5);
+
+  const TtsSpeechRate(this.value);
+  final double value;
+}
+
 /// 회원가입 없이 로컬(SharedPreferences)에만 저장되는 최소 프로필.
 /// 온보딩 완료 여부, 임시 사용자 ID(UUID), 성별/나이/키/체중, 계산된 목표 칼로리/
 /// 목표 수분 섭취량을 보관한다.
@@ -36,6 +52,9 @@ class UserProfileService {
   static const _keyDailyWaterGoalMl = 'profile_daily_water_goal_ml';
   static const _keyUnitSystem = 'unit_system';
   static const _keyTtsEnabled = 'tts_enabled';
+  static const _keyTtsSpeechRate = 'tts_speech_rate';
+  static const _keyTtsVoiceName = 'tts_voice_name';
+  static const _keyTtsVoiceLocale = 'tts_voice_locale';
   static const _keyAffiliateEnabled = 'affiliate_shopping_enabled';
 
   Future<bool> isOnboardingComplete() async {
@@ -153,6 +172,45 @@ class UserProfileService {
   Future<void> setTtsEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyTtsEnabled, enabled);
+  }
+
+  /// 음성 안내 읽기 속도(느리게/보통/빠르게). 기본값은 보통.
+  Future<TtsSpeechRate> getTtsSpeechRate() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(_keyTtsSpeechRate);
+    return TtsSpeechRate.values.firstWhere(
+      (r) => r.name == name,
+      orElse: () => TtsSpeechRate.normal,
+    );
+  }
+
+  Future<void> setTtsSpeechRate(TtsSpeechRate rate) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyTtsSpeechRate, rate.name);
+  }
+
+  /// 사용자가 고른 읽기 목소리. 고른 적이 없으면(자동) null.
+  /// flutter_tts setVoice에 그대로 넘길 수 있게 {"name", "locale"} 형태로 돌려준다.
+  Future<Map<String, String>?> getTtsVoice() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(_keyTtsVoiceName);
+    final locale = prefs.getString(_keyTtsVoiceLocale);
+    if (name == null || locale == null) return null;
+    return {'name': name, 'locale': locale};
+  }
+
+  /// [voice]가 null이면 자동(여성 음성 우선)으로 되돌린다.
+  Future<void> setTtsVoice(Map<String, String>? voice) async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = voice?['name'];
+    final locale = voice?['locale'];
+    if (name == null || locale == null) {
+      await prefs.remove(_keyTtsVoiceName);
+      await prefs.remove(_keyTtsVoiceLocale);
+    } else {
+      await prefs.setString(_keyTtsVoiceName, name);
+      await prefs.setString(_keyTtsVoiceLocale, locale);
+    }
   }
 
   /// 설정의 "제휴 쇼핑 추천 표시" 스위치. 켜져 있을 때만 음식 기록에 "관련 상품 보기"

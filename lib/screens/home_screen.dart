@@ -4,12 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'package:in_app_update/in_app_update.dart';
 
-import '../db/database_helper.dart';
-import '../models/daily_log_entry.dart';
-import '../services/ad_service.dart';
 import '../services/app_update_service.dart';
-import '../services/tts_service.dart';
-import '../services/user_profile_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/action_buttons.dart';
 import 'daily_log_screen.dart';
@@ -43,7 +38,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _updateStatusSub = AppUpdateService.instance.installStatusStream.listen((status) {
       if (status == InstallStatus.downloaded) _showUpdateReadyDialog();
     });
-    unawaited(_playAppOpenTtsThenMaybeShowAd());
     unawaited(_checkForAppUpdate());
   }
 
@@ -154,52 +148,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     _updatePopupShown = false;
-  }
-
-  /// TTS 앱 오픈 멘트와 전면광고가 동시에 트리거되면 소리가 겹쳐서, TTS가 (실제로)
-  /// 다 재생된 뒤 최소 2초를 더 기다렸다가 광고를 띄우도록 순서를 강제한다.
-  /// TtsService가 awaitSpeakCompletion(true)를 켜두므로 _playAppOpenTts()의 await는
-  /// 재생 시작이 아니라 재생 "완료" 시점에 끝난다.
-  Future<void> _playAppOpenTtsThenMaybeShowAd() async {
-    final spoke = await _playAppOpenTts();
-    if (spoke) {
-      await Future.delayed(const Duration(seconds: 2));
-    }
-    if (!mounted) return;
-    // 시크릿 모드가 켜져 있으면 잠금 화면을 통과해야만 HomeScreen에 도달하므로,
-    // 여기서 호출하는 것만으로 "잠금 화면에서는 광고 노출 안 함" 조건이 자연히 지켜진다.
-    unawaited(AdService.instance.maybeShowInterstitialOnColdStart());
-  }
-
-  /// 앱 첫 진입 시 상황에 맞는 멘트 하나를 고른다. 여러 조건이 동시에 맞아도 음성이
-  /// 겹쳐 재생되지 않도록 우선순위를 둔다: 저녁인데 운동을 안 했으면 그 리마인더가
-  /// 가장 실용적이라 최우선, 그다음 스트릭 축하, 둘 다 아니면 기본 인사.
-  /// 실제로 멘트를 재생했으면 true(전면광고 전 딜레이가 필요하다는 뜻).
-  Future<bool> _playAppOpenTts() async {
-    if (!await UserProfileService.instance.getTtsEnabled()) return false;
-
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-
-    if (now.hour >= 18) {
-      final logs = await DatabaseHelper.instance.getLogsForDate(today);
-      final hasExercise = logs.any((e) => e.type == LogType.exercise);
-      if (!hasExercise) {
-        await TtsService.instance.speak(TtsCategory.exerciseReminder);
-        return true;
-      }
-    }
-
-    // "오늘"은 아직 진행 중이라 스트릭에 포함하지 않고, 어제까지 연속 기록만 본다.
-    final streak = await DatabaseHelper.instance
-        .getStreakDaysEndingOn(today.subtract(const Duration(days: 1)));
-    if (streak >= 3) {
-      await TtsService.instance.speak(TtsCategory.streak);
-      return true;
-    }
-
-    await TtsService.instance.speak(TtsCategory.appOpen);
-    return true;
   }
 
   Future<void> _pushAndRefreshDailyLog(Widget screen) async {
